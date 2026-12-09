@@ -17,6 +17,7 @@ etc/NetworkManager/conf.d/30-caihong-hotspot.conf
 etc/bluetooth/main.conf
 etc/locale.conf
 etc/xdg/bluedevilglobalrc
+etc/xdg/plasma-workspace/env/10-caihong-locale-guard.sh
 etc/caihong-autocharge.json
 etc/xdg/autostart/caihong-flashlight-panel.desktop
 etc/caihong-hotspot.conf
@@ -53,6 +54,7 @@ etc/systemd/system/multi-user.target.wants/sshd.service
 etc/systemd/system/timers.target.wants/caihong-pen-autoconnect.timer
 etc/systemd/system/timers.target.wants/caihong-pen-charge.timer
 etc/systemd/system/timers.target.wants/caihong-pen-pair.timer
+usr/local/libexec/caihong-locale-guard
 usr/local/libexec/caihong-nvram-mac
 usr/local/sbin/caihong-npu-info
 usr/local/libexec/caihong-npu-htp-self-test
@@ -376,8 +378,10 @@ if ! grep -qx 'LANG=en_US.UTF-8' "$target/etc/locale.conf"; then
 	echo "default rootfs locale must be en_US.UTF-8" >&2
 	failed=1
 fi
-if ! grep -qx 'en_US.UTF-8 UTF-8' "$target/etc/locale.gen"; then
-	echo "en_US.UTF-8 locale generation is not enabled" >&2
+en_us_locale_count=$(grep -cE '^[[:space:]]*en_US\.UTF-8 UTF-8[[:space:]]*$' "$target/etc/locale.gen" 2>/dev/null || true)
+if [ "${en_us_locale_count:-0}" -ne 1 ] ||
+	! grep -qx 'en_US.UTF-8 UTF-8' "$target/etc/locale.gen"; then
+	echo "en_US.UTF-8 locale generation entry must appear once without trailing spaces" >&2
 	failed=1
 fi
 if ! grep -qx \

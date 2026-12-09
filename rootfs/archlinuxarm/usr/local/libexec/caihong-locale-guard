@@ -1,0 +1,218 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Sanitize KDE plasma-localerc and session locale variables against the
+# installed glibc locales reported by `locale -a`.
+set -eu
+CDPATH=
+
+load_available_locales()
+{
+	if ! command -v locale >/dev/null 2>&1; then
+		return 1
+	fi
+	CAIHONG_AVAILABLE_LOCALES=$(locale -a 2>/dev/null || true)
+	if [ -z "$CAIHONG_AVAILABLE_LOCALES" ]; then
+		return 1
+	fi
+	export CAIHONG_AVAILABLE_LOCALES
+	return 0
+}
+
+run_locale_awk()
+{
+	mode=$1
+	shift
+	awk -v mode="$mode" -v rc_path="${1:-}" '
+function normalize(loc,    at, dot, mod, base, cs, norm) {
+	if (loc == "" || loc == "C" || loc == "POSIX") {
+		return loc
+	}
+	at = index(loc, "@")
+	if (at > 0) {
+		mod = substr(loc, at)
+		loc = substr(loc, 1, at - 1)
+	} else {
+		mod = ""
+	}
+	dot = index(loc, ".")
+	if (dot > 0) {
+		base = substr(loc, 1, dot - 1)
+		cs = substr(loc, dot + 1)
+		gsub(/[^A-Za-z0-9]/, "", cs)
+		norm = tolower(cs)
+		if (norm ~ /^[0-9]+$/) {
+			norm = "iso" norm
+		}
+		if (norm != "") {
+			return base "." norm mod
+		}
+		return base mod
+	}
+	return loc mod
+}
+
+function trim(s) {
+	sub(/^[ \t]+/, "", s)
+	sub(/[ \t\r]+$/, "", s)
+	return s
+}
+
+function is_valid(loc) {
+	return (loc in avail) || (normalize(loc) in avail)
+}
+
+function sh_quote(s,    out) {
+	out = s
+	gsub(/\047/, "\047\\\047\047", out)
+	return "\047" out "\047"
+}
+
+BEGIN {
+	n = split(ENVIRON["CAIHONG_AVAILABLE_LOCALES"], raw_list, /\n/)
+	for (i = 1; i <= n; i++) {
+		item = trim(raw_list[i])
+		if (item != "") {
+			avail[item] = 1
+			avail[normalize(item)] = 1
+		}
+	}
+
+	keys_n = split("LANG LC_ALL LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION", keys, / /)
+	for (i = 1; i <= keys_n; i++) {
+		locale_keys[keys[i]] = 1
+	}
+
+	if (mode == "env") {
+		fallback = "C"
+		candidates[1] = ENVIRON["LANG"]
+		candidates[2] = ENVIRON["CAIHONG_SYSTEM_LANG"]
+		candidates[3] = "en_US.UTF-8"
+		candidates[4] = "C.UTF-8"
+		candidates[5] = "C"
+		for (i = 1; i <= 5; i++) {
+			if (candidates[i] != "" && is_valid(candidates[i])) {
+				fallback = candidates[i]
+				break
+			}
+		}
+		for (i = 1; i <= keys_n; i++) {
+			k = keys[i]
+			val = ENVIRON[k]
+			if (val != "" && !is_valid(val)) {
+				printf "caihong-locale-guard: overriding ungenerated environment locale %s=%s with %s\n", k, val, fallback > "/dev/stderr"
+				printf "export %s=%s\n", k, sh_quote(fallback)
+			}
+		}
+		exit 0
+	}
+
+	in_formats = 0
+	dropped = 0
+}
+
+{
+	line = $0
+	clean = line
+	sub(/\r$/, "", clean)
+	trimmed = trim(clean)
+
+	if (trimmed ~ /^\[[^]]+\]$/) {
+		in_formats = (trimmed == "[Formats]")
+		print line
+		next
+	}
+
+	if (in_formats && trimmed !~ /^#/ && trimmed !~ /^;/) {
+		eq = index(clean, "=")
+		if (eq > 1) {
+			key_part = trim(substr(clean, 1, eq - 1))
+			val = trim(substr(clean, eq + 1))
+			base_key = key_part
+			sub(/\[\$[^]]*\]$/, "", base_key)
+			if ((base_key in locale_keys) && val != "" && !is_valid(val)) {
+				printf "caihong-locale-guard: dropped ungenerated locale %s=%s from %s (enable it in /etc/locale.gen and run locale-gen)\n", base_key, val, rc_path > "/dev/stderr"
+				dropped++
+				next
+			}
+		}
+	}
+
+	print line
+}
+
+END {
+	if (mode == "sanitize" && dropped > 0) {
+		exit 10
+	}
+	exit 0
+}
+' "$@"
+}
+
+sanitize_plasma_localerc()
+{
+	rc=${1:-}
+	if [ -z "$rc" ]; then
+		if [ -n "${XDG_CONFIG_HOME:-}" ]; then
+			rc=$XDG_CONFIG_HOME/plasma-localerc
+		elif [ -n "${HOME:-}" ]; then
+			rc=$HOME/.config/plasma-localerc
+		else
+			return 0
+		fi
+	fi
+	if [ -z "$rc" ] || [ ! -f "$rc" ] || [ -L "$rc" ] || [ ! -r "$rc" ] || [ ! -w "$rc" ]; then
+		return 0
+	fi
+	if ! load_available_locales; then
+		return 0
+	fi
+
+	rc_dir=$(dirname -- "$rc")
+	if [ ! -w "$rc_dir" ]; then
+		return 0
+	fi
+
+	tmp=$(mktemp "$rc_dir/.plasma-localerc.XXXXXX") || return 0
+	trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+
+	rc_status=0
+	run_locale_awk sanitize "$rc" > "$tmp" || rc_status=$?
+
+	if [ "$rc_status" -eq 10 ]; then
+		chmod --reference="$rc" -- "$tmp" 2>/dev/null || chmod 0600 -- "$tmp" 2>/dev/null || true
+		mv -f -- "$tmp" "$rc"
+	else
+		rm -f -- "$tmp"
+	fi
+	trap - EXIT HUP INT TERM
+	return 0
+}
+
+check_env()
+{
+	if ! load_available_locales; then
+		return 0
+	fi
+
+	system_lang=
+	if [ -r /etc/locale.conf ]; then
+		system_lang=$(awk -F= '/^[ \t]*LANG[ \t]*=/{v=$2; sub(/^[ \t]+/,"",v); sub(/[ \t\r]+$/,"",v); gsub(/^["'"'"']|["'"'"']$/,"",v); print v; exit}' /etc/locale.conf 2>/dev/null || true)
+	fi
+
+	CAIHONG_SYSTEM_LANG=$system_lang run_locale_awk env </dev/null
+}
+
+case ${1:-} in
+	--sanitize-plasma-localerc)
+		shift
+		sanitize_plasma_localerc "${1:-}"
+		;;
+	--check-env)
+		check_env
+		;;
+	*)
+		echo "usage: $0 --sanitize-plasma-localerc [FILE] | --check-env" >&2
+		exit 2
+		;;
+esac

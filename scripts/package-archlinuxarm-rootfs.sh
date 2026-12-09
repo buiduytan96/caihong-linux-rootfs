@@ -499,7 +499,7 @@ done
 # incremental updates; do not reintroduce a direct overlay here.
 
 echo "configuring the English (United States) locale and Asia/Shanghai timezone"
-sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' "$rootfs/etc/locale.gen"
+sed -i -E 's/^#?[[:space:]]*(en_US\.UTF-8 UTF-8)[[:space:]]*$/\1/' "$rootfs/etc/locale.gen"
 if ! grep -qx 'en_US.UTF-8 UTF-8' "$rootfs/etc/locale.gen"; then
 	printf 'en_US.UTF-8 UTF-8\n' >> "$rootfs/etc/locale.gen"
 fi
