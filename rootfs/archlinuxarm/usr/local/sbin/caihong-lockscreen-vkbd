@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Switch KWin Wayland InputMethod to plasma-keyboard while locked, restore on unlock."""
 
+import os
+from pathlib import Path
 import signal
 import subprocess
 import sys
+import time
 from gi.repository import Gio, GLib
 
 PLASMA_KB_DESKTOP = "/usr/share/applications/org.kde.plasma.keyboard.desktop"
@@ -20,7 +23,75 @@ def read_input_method():
     return res.stdout.strip()
 
 
-def apply_input_method(bus, desktop):
+def parse_proc_stat(pid):
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    open_p = raw.find("(")
+    close_p = raw.rfind(")")
+    if open_p < 0 or close_p <= open_p or close_p + 2 >= len(raw):
+        return None
+    comm = raw[open_p + 1 : close_p]
+    rest = raw[close_p + 2 :].split()
+    if len(rest) < 20:
+        return None
+    try:
+        return comm, rest[0], int(rest[1]), int(rest[19])
+    except ValueError:
+        return None
+
+
+def find_kwin_im_children(target_comm):
+    matches = []
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return matches
+    for name in entries:
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        info = parse_proc_stat(pid)
+        if not info:
+            continue
+        comm, state, ppid, starttime = info
+        if comm != target_comm or state == "Z":
+            continue
+        parent = parse_proc_stat(ppid)
+        if parent and parent[0].startswith("kwin_wayland"):
+            matches.append((pid, starttime))
+    return matches
+
+
+def reap_stuck_im_children(old_procs, target_comm, timeout_ms):
+    if not old_procs:
+        return
+    deadline = time.monotonic() + (timeout_ms / 1000.0)
+    while True:
+        still_alive = []
+        for pid, starttime in old_procs:
+            info = parse_proc_stat(pid)
+            if info and info[0] == target_comm and info[3] == starttime and info[1] != "Z":
+                still_alive.append((pid, starttime))
+        if not still_alive:
+            return
+        if time.monotonic() >= deadline:
+            for pid, _ in still_alive:
+                print(
+                    f"caihong-lockscreen-vkbd: breaking KWin waitForFinished stall on {target_comm} pid={pid}",
+                    flush=True,
+                )
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            return
+        time.sleep(0.02)
+
+
+def apply_input_method(bus, desktop, old_im=None):
+    old_procs = find_kwin_im_children(old_im[0]) if old_im else []
     subprocess.run(
         [
             "kwriteconfig6",
@@ -43,8 +114,7 @@ def apply_input_method(bus, desktop):
         "ConfigChanged",
         GLib.Variant("(a{saay})", ({"Wayland": [b"InputMethod"]},)),
     )
-    bus.flush_sync(None)
-    bus.call_sync(
+    bus.call(
         "org.kde.KWin",
         "/KWin",
         "org.kde.KWin",
@@ -54,7 +124,11 @@ def apply_input_method(bus, desktop):
         Gio.DBusCallFlags.NO_AUTO_START,
         1000,
         None,
+        None,
     )
+    bus.flush_sync(None)
+    if old_im:
+        reap_stuck_im_children(old_procs, old_im[0], old_im[1])
 
 
 def main():
@@ -71,7 +145,7 @@ def main():
         state["swapped"] = True
         print(f"caihong-lockscreen-vkbd: lock -> plasma-keyboard (saved={cur})", flush=True)
         try:
-            apply_input_method(bus, PLASMA_KB_DESKTOP)
+            apply_input_method(bus, PLASMA_KB_DESKTOP, old_im=("fcitx5", 300))
         except Exception as exc:
             print(f"caihong-lockscreen-vkbd: lock switch failed: {exc}", file=sys.stderr, flush=True)
 
@@ -83,7 +157,7 @@ def main():
         state["saved"] = None
         print(f"caihong-lockscreen-vkbd: unlock -> restore {target}", flush=True)
         try:
-            apply_input_method(bus, target)
+            apply_input_method(bus, target, old_im=("plasma-keyboard", 200))
         except Exception as exc:
             print(f"caihong-lockscreen-vkbd: unlock restore failed: {exc}", file=sys.stderr, flush=True)
 
