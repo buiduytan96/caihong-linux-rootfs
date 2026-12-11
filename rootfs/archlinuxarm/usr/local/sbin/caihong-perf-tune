@@ -44,8 +44,9 @@ write_if_exists teo /sys/devices/system/cpu/cpuidle/current_governor
 # gating idle delay to 250 ms, and disable Auto-Hibern8 if writable.
 write_if_exists 100000000 /sys/class/devfreq/1d84000.ufshc/min_freq
 write_if_exists 1 /sys/devices/platform/soc@0/1d84000.ufshc/clkscale_enable
-write_if_exists 250 /sys/devices/platform/soc@0/1d84000.ufshc/clkgate_delay_ms
+write_if_exists 100 /sys/devices/platform/soc@0/1d84000.ufshc/clkgate_delay_ms
 write_if_exists 0 /sys/devices/platform/soc@0/1d84000.ufshc/auto_hibern8
+write_if_exists 5 /sys/devices/platform/soc@0/1d84000.ufshc/rpm_lvl
 
 # Set Adreno GPU min_freq to 231 MHz with 20 ms devfreq polling to balance
 # idle power and smooth compositing.

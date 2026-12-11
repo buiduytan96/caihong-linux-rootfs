@@ -40,7 +40,7 @@ index 1111111..2222222 100644
  
  	ssc_client_request_body__init (&body_msg);
 +	ssc_batch_spec__init (&batch_msg);
-+	if (message_id == 513) { /* SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS */
++	if (message_id == 513 || message_id == 514) { /* CONTINUOUS or ON_CHANGE (ALS) */
 +		batch_msg.batch_period = 500000;
 +		batch_msg.has_flush_period = true;
 +		batch_msg.flush_period = 1000000;
