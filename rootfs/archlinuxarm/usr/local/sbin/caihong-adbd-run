@@ -15,6 +15,7 @@ has_usb_worker()
 {
 	local task
 	for task in "/proc/$adbd_pid/task/"*/comm; do
+		[[ -r $task ]] || continue
 		[[ $(<"$task") == UsbFfs-worker ]] && return 0
 	done
 	return 1
@@ -30,6 +31,11 @@ has_configured_udc()
 	return 1
 }
 
+sleep_builtin()
+{
+	read -r -t "$1" <> <(:) || true
+}
+
 trap stop_adbd EXIT INT TERM
 /usr/bin/adbd &
 adbd_pid=$!
@@ -38,15 +44,17 @@ misses=0
 while kill -0 "$adbd_pid" 2>/dev/null; do
 	if has_usb_worker; then
 		misses=0
+		sleep_builtin 2
 	elif has_configured_udc; then
 		((++misses < 25)) || {
 			echo "adbd lost its FunctionFS USB worker" >&2
 			exit 1
 		}
+		sleep_builtin 0.2
 	else
 		misses=0
+		sleep_builtin 3
 	fi
-	sleep 0.2
 done
 
 wait "$adbd_pid"

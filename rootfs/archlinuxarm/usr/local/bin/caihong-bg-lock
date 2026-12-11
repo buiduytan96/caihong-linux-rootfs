@@ -1,13 +1,22 @@
 #!/bin/sh
 set -eu
 
+if [ -x /usr/local/bin/caihong-sessiond ]; then
+  DAEMON_CMD="/usr/local/bin/caihong-sessiond --bg-lock"
+  TEST_CMD="/usr/local/bin/caihong-sessiond --bg-lock-test"
+else
+  DAEMON_CMD="/usr/local/libexec/caihong-bg-lock-daemon"
+  TEST_CMD="/usr/local/libexec/caihong-bg-lock-daemon --test-inhibit"
+fi
+
 case "${1:-lock}" in
   lock)
     systemctl --user stop caihong-bg-lock.service 2>/dev/null || true
     systemctl --user reset-failed caihong-bg-lock.service 2>/dev/null || true
+    # shellcheck disable=SC2086
     exec systemd-run --user --unit=caihong-bg-lock \
       --description="Background Lock (screen locked & off, no auto-suspend)" \
-      /usr/local/libexec/caihong-bg-lock-daemon
+      $DAEMON_CMD
     ;;
   stop|off)
     systemctl --user stop caihong-bg-lock.service 2>/dev/null || true
@@ -22,7 +31,8 @@ case "${1:-lock}" in
     fi
     ;;
   --test-inhibit)
-    exec /usr/local/libexec/caihong-bg-lock-daemon --test-inhibit
+    # shellcheck disable=SC2086
+    exec $TEST_CMD
     ;;
   *)
     echo "usage: $0 [lock|off|status]" >&2
