@@ -1,0 +1,51 @@
+diff --git a/data/ssc-common.proto b/data/ssc-common.proto
+index 1111111..2222222 100644
+--- a/data/ssc-common.proto
++++ b/data/ssc-common.proto
+@@ -43,8 +43,15 @@ message SscClientConfig {
+  * @msg: the actual sensor request, specific for each sensor.
+  * @is_passive: request is passive or not. Active triggers sensor activation.
+  */
++message SscBatchSpec {
++	required uint32 batch_period = 1;
++	optional uint32 flush_period = 2;
++	optional bool flush_only = 3;
++	optional bool max_batch = 4;
++}
++
+ message SscClientRequestBody {
+-	optional bytes unknown = 1;
++	optional SscBatchSpec batching = 1;
+ 	optional bytes msg = 2;
+ 	optional bool is_passive = 3 [default = false];
+ }
+diff --git a/src/libssc-client.c b/src/libssc-client.c
+index 1111111..2222222 100644
+--- a/src/libssc-client.c
++++ b/src/libssc-client.c
+@@ -170,6 +170,7 @@ ssc_client_send (SSCClient *self, guint64 uid_high, guint64 uid_low, guint32 mes
+ 	SSCClientPrivate *priv = NULL;
+ 	g_autoptr (GArray) buf = NULL;
+ 	SscClientRequestBody body_msg;
++	SscBatchSpec batch_msg;
+ 	SscClientConfig config_msg;
+ 	SscClientRequest client_msg;
+ 	SscUid uid_msg;
+@@ -180,9 +181,16 @@ ssc_client_send (SSCClient *self, guint64 uid_high, guint64 uid_low, guint32 mes
+ 
+ 	ssc_client_config__init (&config_msg);
+ 	config_msg.processor = SSC_PROCESSOR_APSS;
+-	config_msg.suspend_mode = SSC_SUSPEND_MODE_WAKEUP;
++	config_msg.suspend_mode = 1; /* SNS_CLIENT_DELIVERY_NO_WAKEUP */
+ 
+ 	ssc_client_request_body__init (&body_msg);
++	ssc_batch_spec__init (&batch_msg);
++	if (message_id == 513) { /* SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS */
++		batch_msg.batch_period = 500000;
++		batch_msg.has_flush_period = true;
++		batch_msg.flush_period = 1000000;
++		body_msg.batching = &batch_msg;
++	}
+ 	if (protobuf) {
+ 		body_msg.has_msg = true;
+ 		body_msg.msg.data = (uint8_t *)protobuf->data;

@@ -47,7 +47,9 @@ inside_build=/var/tmp/caihong-libssc-build
 rm -rf -- "$build_root$inside_source" "$build_root$inside_build"
 install -d -m 0755 "$build_root$inside_source" "$build_root$inside_build"
 rsync -a --exclude=.git "$source_tree/" "$build_root$inside_source/"
-patch -d "$build_root$inside_source" -Np1 --batch -i "$patch_file"
+for libssc_patch in "$project_dir/packaging/libssc"/*.patch; do
+	patch -d "$build_root$inside_source" -Np1 --batch -i "$libssc_patch"
+done
 install -m 0644 "$project_dir/packaging/libssc/test-concurrent-open.c" \
 	"$build_root$inside_source/test-concurrent-open.c"
 install -m 0644 "$project_dir/packaging/libssc/test-light-zero.c" \
@@ -95,6 +97,8 @@ install -d -m 0755 "$stage/usr/share/caihong"
 	printf 'libssc_version=0.4.4\nsource_commit=%s\n' "$source_commit"
 	printf 'patch_sha256=%s\n' "$(sha256sum "$patch_file" | cut -d ' ' -f 1)"
 	printf 'concurrent_open=per-operation-handler\n'
+	printf 'continuous_batching=500ms-no-wakeup\n'
+	printf 'batch_patch_sha256=%s\n' "$(sha256sum "$project_dir/packaging/libssc/0002-libssc-batch-continuous-no-wakeup.patch" | cut -d ' ' -f 1)"
 	printf 'iio_sensor_proxy_version=%s\n' "$proxy_version"
 	printf 'iio_sensor_proxy_sha256=%s\n' "$proxy_sha256"
 } > "$stage/usr/share/caihong/ssc-build-info"
