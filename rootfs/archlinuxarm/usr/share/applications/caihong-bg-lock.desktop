@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+[Desktop Entry]
+Type=Application
+Name=Background Lock
+Name[zh_CN]=后台锁屏
+Name[vi]=Chạy nền
+Comment=Lock and turn off screen while keeping background tasks running
+Comment[zh_CN]=锁定并关闭屏幕，同时保持后台任务运行不休眠
+Comment[vi]=Khóa và tắt màn hình, giữ máy chạy nền không ngủ
+Exec=/usr/local/bin/caihong-bg-lock
+Icon=system-lock-screen
+Terminal=false
+Categories=System;
+Keywords=lock;background;inhibit;screen;dpms;
+StartupNotify=false

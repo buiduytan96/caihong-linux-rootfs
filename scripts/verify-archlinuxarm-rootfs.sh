@@ -55,6 +55,10 @@ etc/systemd/system/timers.target.wants/caihong-pen-autoconnect.timer
 etc/systemd/system/timers.target.wants/caihong-pen-charge.timer
 etc/systemd/system/timers.target.wants/caihong-pen-pair.timer
 usr/local/libexec/caihong-locale-guard
+usr/local/libexec/caihong-bg-lock-daemon
+usr/local/bin/caihong-bg-lock
+usr/local/bin/caihong-sleep-now
+usr/share/applications/caihong-bg-lock.desktop
 usr/local/libexec/caihong-nvram-mac
 usr/local/sbin/caihong-npu-info
 usr/local/libexec/caihong-npu-htp-self-test

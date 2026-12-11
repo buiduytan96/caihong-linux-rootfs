@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+systemctl --user stop caihong-bg-lock.service 2>/dev/null || true
+exec systemctl suspend

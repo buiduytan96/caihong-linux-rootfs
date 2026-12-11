@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Lock & turn off screen while keeping background tasks alive (blocks s2idle only).
+
+- Holds a real logind `sleep` block inhibitor (`systemd-inhibit --what=sleep --mode=block` via login1 D-Bus FD)
+  so PowerDevil auto-suspend cannot freeze background tasks.
+- Does NOT block `idle` or `screenSaver`, so display turns off immediately and after 20s if woken while locked.
+- Automatically releases the inhibitor and exits on screen unlock (`ScreenSaver.ActiveChanged(false)`),
+  so once unlocked, normal Power button, Sleep shortcut, and auto-suspend work 100% as usual.
+"""
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from gi.repository import Gio, GLib
+
+
+def find_wayland_display():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    disp = os.environ.get("WAYLAND_DISPLAY", "")
+    if disp and os.path.exists(os.path.join(runtime, disp)):
+        return runtime, disp
+    for i in range(10):
+        cand = f"wayland-{i}"
+        if os.path.exists(os.path.join(runtime, cand)):
+            return runtime, cand
+    return runtime, "wayland-0"
+
+
+def dpms_off():
+    runtime, disp = find_wayland_display()
+    env = dict(os.environ)
+    env["XDG_RUNTIME_DIR"] = runtime
+    env["WAYLAND_DISPLAY"] = disp
+    env["QT_QPA_PLATFORM"] = "wayland"
+    subprocess.run(
+        ["kscreen-doctor", "--dpms", "off"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def acquire_logind_sleep_inhibit(system_bus):
+    res, fd_list = system_bus.call_with_unix_fd_list_sync(
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "Inhibit",
+        GLib.Variant("(ssss)", ("sleep", "Background Lock", "Running background tasks while locked", "block")),
+        GLib.VariantType("(h)"),
+        Gio.DBusCallFlags.NONE,
+        3000,
+        None,
+        None,
+    )
+    fd_idx = int(res.unpack()[0])
+    return fd_list.get(fd_idx)
+
+
+def get_screensaver_active(session_bus):
+    try:
+        res = session_bus.call_sync(
+            "org.freedesktop.ScreenSaver",
+            "/ScreenSaver",
+            "org.freedesktop.ScreenSaver",
+            "GetActive",
+            None,
+            GLib.VariantType("(b)"),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        return bool(res.unpack()[0])
+    except Exception:
+        return False
+
+
+def lock_screen(session_bus):
+    session_bus.call_sync(
+        "org.freedesktop.ScreenSaver",
+        "/ScreenSaver",
+        "org.freedesktop.ScreenSaver",
+        "Lock",
+        None,
+        None,
+        Gio.DBusCallFlags.NONE,
+        3000,
+        None,
+    )
+
+
+def run_dry_test():
+    sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    fd = acquire_logind_sleep_inhibit(sys_bus)
+    try:
+        out = subprocess.check_output(["systemd-inhibit", "--list", "--no-pager"], text=True)
+        found = [line for line in out.splitlines() if "Background Lock" in line]
+        print("DRY_TEST_WHILE_HELD:", found)
+    finally:
+        os.close(fd)
+    out2 = subprocess.check_output(["systemd-inhibit", "--list", "--no-pager"], text=True)
+    found2 = [line for line in out2.splitlines() if "Background Lock" in line]
+    print("DRY_TEST_AFTER_CLOSE:", found2)
+
+
+def main():
+    if "--test-inhibit" in sys.argv:
+        run_dry_test()
+        return
+
+    session_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    system_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+
+    inhibit_fd = acquire_logind_sleep_inhibit(system_bus)
+    print(f"caihong-bg-lock: acquired logind sleep block inhibitor fd={inhibit_fd}", flush=True)
+
+    loop = GLib.MainLoop()
+    state = {"seen_locked": get_screensaver_active(session_bus)}
+
+    def stop_loop(reason):
+        print(f"caihong-bg-lock: exiting ({reason})", flush=True)
+        if loop.is_running():
+            loop.quit()
+
+    def on_active_changed(_conn, _sender, _path, _iface, _signal, params):
+        active = bool(params.unpack()[0])
+        if active:
+            state["seen_locked"] = True
+        elif state["seen_locked"]:
+            stop_loop("screen unlocked")
+
+    session_bus.signal_subscribe(
+        None,
+        "org.freedesktop.ScreenSaver",
+        "ActiveChanged",
+        "/ScreenSaver",
+        None,
+        Gio.DBusSignalFlags.NONE,
+        on_active_changed,
+    )
+
+    def handle_sig(*_args):
+        stop_loop("signal")
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    try:
+        if not state["seen_locked"]:
+            lock_screen(session_bus)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if get_screensaver_active(session_bus):
+                    state["seen_locked"] = True
+                    break
+                time.sleep(0.1)
+        time.sleep(0.4)
+        dpms_off()
+        print("caihong-bg-lock: locked and display turned off; background tasks active", flush=True)
+        loop.run()
+    finally:
+        try:
+            os.close(inhibit_fd)
+        except OSError:
+            pass
+        print("caihong-bg-lock: released logind sleep inhibitor", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+case "${1:-lock}" in
+  lock)
+    systemctl --user stop caihong-bg-lock.service 2>/dev/null || true
+    systemctl --user reset-failed caihong-bg-lock.service 2>/dev/null || true
+    exec systemd-run --user --unit=caihong-bg-lock \
+      --description="Background Lock (screen locked & off, no auto-suspend)" \
+      /usr/local/libexec/caihong-bg-lock-daemon
+    ;;
+  stop|off)
+    systemctl --user stop caihong-bg-lock.service 2>/dev/null || true
+    systemctl --user reset-failed caihong-bg-lock.service 2>/dev/null || true
+    echo "caihong-bg-lock: stopped"
+    ;;
+  status)
+    if systemctl --user is-active --quiet caihong-bg-lock.service; then
+      echo "caihong-bg-lock: active"
+    else
+      echo "caihong-bg-lock: inactive"
+    fi
+    ;;
+  --test-inhibit)
+    exec /usr/local/libexec/caihong-bg-lock-daemon --test-inhibit
+    ;;
+  *)
+    echo "usage: $0 [lock|off|status]" >&2
+    exit 2
+    ;;
+esac
