@@ -3,9 +3,10 @@
 
 - Holds a real logind `sleep` block inhibitor (`systemd-inhibit --what=sleep --mode=block` via login1 D-Bus FD)
   so PowerDevil auto-suspend cannot freeze background tasks.
+- Holds `power-saver` via UPower PowerProfiles.HoldProfile so CPU max clocks stay efficient while locked
+  and automatically restore to the previous profile on unlock or process exit.
 - Does NOT block `idle` or `screenSaver`, so display turns off immediately and after 20s if woken while locked.
-- Automatically releases the inhibitor and exits on screen unlock (`ScreenSaver.ActiveChanged(false)`),
-  so once unlocked, normal Power button, Sleep shortcut, and auto-suspend work 100% as usual.
+- Automatically releases both holds and exits on screen unlock (`ScreenSaver.ActiveChanged(false)`).
 """
 
 import os
@@ -60,6 +61,44 @@ def acquire_logind_sleep_inhibit(system_bus):
     return fd_list.get(fd_idx)
 
 
+def hold_power_saver(system_bus):
+    try:
+        res = system_bus.call_sync(
+            "org.freedesktop.UPower.PowerProfiles",
+            "/org/freedesktop/UPower/PowerProfiles",
+            "org.freedesktop.UPower.PowerProfiles",
+            "HoldProfile",
+            GLib.Variant("(sss)", ("power-saver", "Running background tasks while locked", "caihong-bg-lock")),
+            GLib.VariantType("(u)"),
+            Gio.DBusCallFlags.NONE,
+            3000,
+            None,
+        )
+        return int(res.unpack()[0])
+    except Exception as exc:
+        print(f"caihong-bg-lock: warning: HoldProfile(power-saver) failed: {exc}", file=sys.stderr, flush=True)
+        return None
+
+
+def release_power_profile(system_bus, cookie):
+    if cookie is None:
+        return
+    try:
+        system_bus.call_sync(
+            "org.freedesktop.UPower.PowerProfiles",
+            "/org/freedesktop/UPower/PowerProfiles",
+            "org.freedesktop.UPower.PowerProfiles",
+            "ReleaseProfile",
+            GLib.Variant("(u)", (cookie,)),
+            None,
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+    except Exception:
+        pass
+
+
 def get_screensaver_active(session_bus):
     try:
         res = session_bus.call_sync(
@@ -95,15 +134,19 @@ def lock_screen(session_bus):
 def run_dry_test():
     sys_bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     fd = acquire_logind_sleep_inhibit(sys_bus)
+    cookie = hold_power_saver(sys_bus)
     try:
         out = subprocess.check_output(["systemd-inhibit", "--list", "--no-pager"], text=True)
         found = [line for line in out.splitlines() if "Background Lock" in line]
-        print("DRY_TEST_WHILE_HELD:", found)
+        prof = subprocess.check_output(["powerprofilesctl", "get"], text=True).strip()
+        print("DRY_TEST_WHILE_HELD:", found, "profile=" + prof)
     finally:
+        release_power_profile(sys_bus, cookie)
         os.close(fd)
     out2 = subprocess.check_output(["systemd-inhibit", "--list", "--no-pager"], text=True)
     found2 = [line for line in out2.splitlines() if "Background Lock" in line]
-    print("DRY_TEST_AFTER_CLOSE:", found2)
+    prof2 = subprocess.check_output(["powerprofilesctl", "get"], text=True).strip()
+    print("DRY_TEST_AFTER_CLOSE:", found2, "profile=" + prof2)
 
 
 def main():
@@ -116,6 +159,9 @@ def main():
 
     inhibit_fd = acquire_logind_sleep_inhibit(system_bus)
     print(f"caihong-bg-lock: acquired logind sleep block inhibitor fd={inhibit_fd}", flush=True)
+    profile_cookie = hold_power_saver(system_bus)
+    if profile_cookie is not None:
+        print(f"caihong-bg-lock: holding power-saver profile (cookie={profile_cookie})", flush=True)
 
     loop = GLib.MainLoop()
     state = {"seen_locked": get_screensaver_active(session_bus)}
@@ -162,11 +208,12 @@ def main():
         print("caihong-bg-lock: locked and display turned off; background tasks active", flush=True)
         loop.run()
     finally:
+        release_power_profile(system_bus, profile_cookie)
         try:
             os.close(inhibit_fd)
         except OSError:
             pass
-        print("caihong-bg-lock: released logind sleep inhibitor", flush=True)
+        print("caihong-bg-lock: released logind sleep inhibitor and power-saver hold", flush=True)
 
 
 if __name__ == "__main__":
