@@ -1,11 +1,57 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# Run post-suspend Wi-Fi rebind and runtime/IRQ tuning in parallel after
-# suspend.target so system-sleep exits immediately for KWin display wake.
+# Run post-suspend Wi-Fi rebind, Bluetooth restore, and runtime/IRQ tuning in
+# parallel after suspend.target so system-sleep exits immediately for KWin
+# display wake.
 set -eu
+
+STATE_BT=/run/caihong-pre-sleep-bt
+BT_LOCK=/run/caihong-bt-resume.lock
 
 if [ -x /usr/local/sbin/caihong-wifi-fast-wake ] && { [ -r /run/caihong-pre-sleep-wifi-pci ] || [ -r /run/caihong-last-wifi ]; }; then
 	/usr/local/sbin/caihong-wifi-fast-wake >/dev/null 2>&1 &
+fi
+
+if [ -r "$STATE_BT" ]; then
+	(
+		BT_RFKILL=""
+		BT_TOKEN=""
+		[ -r "$STATE_BT" ] || exit 0
+		# shellcheck disable=SC1090
+		. "$STATE_BT" 2>/dev/null || exit 0
+		saved_token=$BT_TOKEN
+		[ -n "$saved_token" ] || exit 0
+
+		# Give ath12k PCIe bind a brief head start on wcn7850-pmu before
+		# bringing up hci0 over UART14.
+		sleep 0.3
+
+		exec 8>"$BT_LOCK"
+		flock -w 5 8 || exit 0
+		[ -r "$STATE_BT" ] || exit 0
+		BT_RFKILL=""
+		BT_TOKEN=""
+		# shellcheck disable=SC1090
+		. "$STATE_BT" 2>/dev/null || exit 0
+		[ "$BT_TOKEN" = "$saved_token" ] || exit 0
+		rm -f "$STATE_BT"
+
+		cur_rfkill=$BT_RFKILL
+		if [ -z "$cur_rfkill" ] || [ ! -w "${cur_rfkill}/soft" ]; then
+			cur_rfkill=""
+			for rf in /sys/class/rfkill/rfkill*; do
+				[ -r "$rf/type" ] || continue
+				read -r rf_type < "$rf/type" 2>/dev/null || continue
+				if [ "$rf_type" = "bluetooth" ]; then
+					cur_rfkill="$rf"
+					break
+				fi
+			done
+		fi
+		if [ -n "$cur_rfkill" ] && [ -w "${cur_rfkill}/soft" ]; then
+			printf "0\n" > "${cur_rfkill}/soft" 2>/dev/null || true
+		fi
+	) >/dev/null 2>&1 &
 fi
 
 if [ -x /usr/local/sbin/caihong-perf-tune ]; then
